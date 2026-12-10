@@ -1,0 +1,21 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/youssef7511/vtc_delivery/security/openvex/CVE-2026-6653",
+  "author": "Kours",
+  "timestamp": "2026-12-10T17:56:37Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-6653"
+      },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3%2Bkours1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "fixed",
+      "status_notes": "This package is rebuilt from Debian source with Canonical's CVE-2026-6653 backport for libxml2 2.9.14. The Dockerfile verifies the Canonical source archive by SHA-256 and applies the fix before compiling the library."
+    }
+  ]
+}

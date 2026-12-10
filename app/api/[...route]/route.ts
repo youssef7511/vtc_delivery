@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { auth, body, checkPassword, cookieValue, crossOrigin, DeliveryError, digest, hashPassword, limit, newSession,
+import { auth, body, checkInvite, checkPassword, cookieValue, crossOrigin, DeliveryError, digest, hashPassword, limit, limitSessionAttempts, newSession,
   readToken, requireRole, type Account } from "../../../lib/auth";
 import { db, transaction } from "../../../lib/db";
-import { channel, notify, publisher, redis, workerHeartbeat } from "../../../lib/live";
+import { notify, publisher, reserveLiveSlot, subscribeUpdates, workerHeartbeat } from "../../../lib/live";
 import { changeOrder, createOrder, mealQuote, newOrder, orderAction, quoteMeal, workspace } from "../../../lib/orders";
 import { roadRoute, searchPlaces, stop } from "../../../lib/maps";
 import { inBizerte, roles } from "../../../lib/model";
+import { PayloadTooLargeError } from "../../../lib/request-limits";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ route: string[] }> };
@@ -49,6 +50,7 @@ function json(request: Request, value: unknown, status = 200, cookie?: string) {
 
 function failure(request: Request, error: unknown) {
   if (error instanceof DeliveryError) return json(request, { error: error.message }, error.status);
+  if (error instanceof PayloadTooLargeError) return json(request, { error: "Requête trop volumineuse." }, 413);
   if (error instanceof z.ZodError || error instanceof SyntaxError) return json(request, { error: "Vérifiez les champs saisis." }, 400);
   const code = (error as { code?: string } | null)?.code;
   if (code === "23505" || code === "40P01") return json(request, { error: "Action en conflit. Actualisez puis réessayez." }, 409);
@@ -65,11 +67,11 @@ async function session(request: Request, value: unknown) {
     if (token) await db.query("DELETE FROM sessions WHERE token_hash=$1", [digest(token)]);
     return json(request, { ok: true }, 200, cookieValue(""));
   }
-  await limit(`session:${input.email}`, 12);
+  await limitSessionAttempts(request, input.email);
   let account: Account;
   if (input.action === "register") {
     const invite = process.env.DELIVERY_INVITE_CODE;
-    if (!invite || digest(input.invite) !== digest(invite)) throw new DeliveryError(403, "Un code d’invitation valide est requis.");
+    if (!invite || !checkInvite(input.invite, invite)) throw new DeliveryError(403, "Un code d’invitation valide est requis.");
     account = (await db.query<Account>(
       "INSERT INTO accounts(email,name,phone,password_hash,role,approved) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,name,role,approved,online,shop_id",
       [input.email,input.name,input.phone,await hashPassword(input.password),input.role,input.role === "CUSTOMER"],
@@ -149,16 +151,23 @@ async function settings(account: Account, value: unknown) {
 }
 
 async function events(request: Request) {
-  await auth(request);
-  const connection = redis();
-  try { await connection.subscribe(channel); }
-  catch { connection.disconnect(); throw new DeliveryError(503, "Flux momentanément indisponible."); }
+  const account = await auth(request);
+  if (!account.approved) throw new DeliveryError(403, "Cet accès n’est pas autorisé.");
+  const releaseSlot = reserveLiveSlot(account.id);
+  if (!releaseSlot) throw new DeliveryError(429, "Trop de connexions en direct.");
+  let push = () => {};
+  const unsubscribe = await subscribeUpdates(() => push()).catch(() => {
+    releaseSlot();
+    throw new DeliveryError(503, "Flux momentanément indisponible.");
+  });
   const encoder = new TextEncoder();
-  let close = () => connection.disconnect();
+  let close = () => { unsubscribe(); releaseSlot(); };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
-      const write = (message: string) => { if (!closed) controller.enqueue(encoder.encode(message)); };
+      const write = (message: string) => {
+        if (!closed && (controller.desiredSize ?? 0) > 0) controller.enqueue(encoder.encode(message));
+      };
       const keepAlive = setInterval(() => write(": heartbeat\n\n"), 20_000);
       const expires = setTimeout(() => close(), 120_000);
       close = () => {
@@ -166,20 +175,22 @@ async function events(request: Request) {
         closed = true;
         clearInterval(keepAlive);
         clearTimeout(expires);
-        connection.disconnect();
+        push = () => {};
+        unsubscribe();
+        releaseSlot();
         request.signal.removeEventListener("abort", close);
         try { controller.close(); } catch { /* Client closed the stream. */ }
       };
       request.signal.addEventListener("abort", close, { once: true });
       if (request.signal.aborted) { close(); return; }
       write("event: refresh\ndata: ready\n\n");
-      connection.on("message", () => write("event: refresh\ndata: changed\n\n"));
-      connection.on("end", close);
+      push = () => write("event: refresh\ndata: changed\n\n");
     },
     cancel() { close(); },
   });
   const response = headers(request);
   response.set("Content-Type", "text/event-stream");
+  response.set("Cache-Control", "no-store, no-transform");
   response.set("X-Accel-Buffering", "no");
   return new Response(stream, { headers: response });
 }

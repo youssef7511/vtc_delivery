@@ -2,12 +2,17 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { db } from "./db";
 import type { Role } from "./model";
+import { readBoundedJson, trustedClientIp } from "./request-limits";
 
 const derive = promisify(scrypt);
 export const cookie = "kours_tn_delivery_session";
 export const tokenPattern = /^[a-zA-Z0-9_-]{43}$/;
 const sessionSeconds = 12 * 60 * 60;
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export function checkInvite(candidate: string, expected: string) {
+  return timingSafeEqual(Buffer.from(digest(candidate), "hex"), Buffer.from(digest(expected), "hex"));
+}
 
 export type Account = { id: string; name: string; role: Role; approved: boolean; online: boolean; shop_id: string | null };
 
@@ -22,19 +27,27 @@ export async function hashPassword(password: string) {
 }
 
 export async function checkPassword(password: string, stored?: string) {
-  const [salt, expected] = stored?.split(":") ?? ["0".repeat(32), "0".repeat(64)];
+  const valid = !!stored && /^[a-f0-9]{32}:[a-f0-9]{64}$/.test(stored);
+  const [salt, expected] = valid ? stored.split(":") : ["0".repeat(32), "0".repeat(64)];
   const hash = await derive(password, salt, 32) as Buffer;
-  return !!stored && timingSafeEqual(hash, Buffer.from(expected, "hex"));
+  return valid && timingSafeEqual(hash, Buffer.from(expected, "hex"));
 }
 
-export async function limit(key: string, max: number) {
+export async function limit(key: string, max: number, minutes = 15) {
   const { rows } = await db.query<{ count: number }>(
-    `INSERT INTO login_limits(key,count,resets_at) VALUES ($1,1,now()+interval '15 minutes')
+    `INSERT INTO login_limits(key,count,resets_at) VALUES ($1,1,now()+$2*interval '1 minute')
      ON CONFLICT (key) DO UPDATE SET count=CASE WHEN login_limits.resets_at<=now() THEN 1 ELSE login_limits.count+1 END,
-       resets_at=CASE WHEN login_limits.resets_at<=now() THEN now()+interval '15 minutes' ELSE login_limits.resets_at END RETURNING count`,
-    [digest(key)],
+       resets_at=CASE WHEN login_limits.resets_at<=now() THEN now()+$2*interval '1 minute' ELSE login_limits.resets_at END RETURNING count`,
+    [digest(key), minutes],
   );
   if (rows[0].count > max) throw new DeliveryError(429, "Réessayez dans quelques minutes.");
+}
+
+export async function limitSessionAttempts(request: Request, email: string) {
+  const ip = trustedClientIp(request, process.env.DELIVERY_TRUST_PROXY_IP === "1");
+  await limit("session:global", 600, 1);
+  if (ip) await limit(`session:ip:${ip}`, 60, 5);
+  await limit(`session:${email}`, 12);
 }
 
 export function readToken(request: Request) {
@@ -84,8 +97,5 @@ export async function body(request: Request) {
     throw new DeliveryError(403, "Origine non autorisée.");
   }
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new DeliveryError(415, "Format JSON requis.");
-  if (Number(request.headers.get("content-length")) > 32_000) throw new DeliveryError(413, "Requête trop volumineuse.");
-  const text = await request.text();
-  if (text.length > 32_000) throw new DeliveryError(413, "Requête trop volumineuse.");
-  return JSON.parse(text) as unknown;
+  return readBoundedJson(request, 32_000);
 }

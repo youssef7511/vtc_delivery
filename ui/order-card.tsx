@@ -46,6 +46,8 @@ export function OrderCard({ order, role, send, busy, api, worker, offer = false,
     {showMap && <><RouteMap pickup={order.pickup} destination={order.destination} route={route?.path} worker={worker} />
       {route && <small>{(route.distance/1000).toLocaleString("fr-TN")} km · env. {Math.ceil(route.duration/60)} min</small>}</>}
     {order.code && <div className="handover"><span>Code de remise</span><strong>{order.code}</strong></div>}
+    {role === "ADMIN" && order.status === "PICKED_UP" && <button className="secondary" disabled={busy}
+      onClick={() => void act("renewCode")}>Renouveler le code de remise</button>}
     {offer && <button disabled={busy} onClick={() => void act("claim")}>Accepter la livraison</button>}
     {role === "CUSTOMER" && order.kind === "PARCEL" && order.status === "QUOTED" &&
       <button disabled={busy} onClick={() => void act("confirm", { expectedFee:order.fee })}>Accepter le devis</button>}

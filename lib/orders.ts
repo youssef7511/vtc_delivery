@@ -105,6 +105,7 @@ export const changeOrder = z.discriminatedUnion("action", [
   z.object({ action: z.literal("quote"), id: uuid, fee: currency.min(1), courierShare: currency.min(1) }),
   z.object({ action: z.literal("confirm"), id: uuid, expectedFee: currency }),
   z.object({ action: z.literal("assign"), id: uuid, courierId: uuid }),
+  z.object({ action: z.literal("renewCode"), id: uuid }),
   z.object({ action: z.literal("deliver"), id: uuid, code: z.string().regex(/^\d{4}$/), cash: currency }),
   ...(["ready","claim","release","pickup","cancel","reconcile"] as const)
     .map((action) => z.object({ action: z.literal(action), id: uuid })),
@@ -117,8 +118,13 @@ function transitionAllowed(condition: unknown, message = "Cette action ne corres
 export async function orderAction(actor: Account, change: z.infer<typeof changeOrder>) {
   const deferred = await transaction(async (client) => {
     const account = (await client.query<Account>("SELECT id,name,role,approved,online,shop_id FROM accounts WHERE id=$1 FOR NO KEY UPDATE", [actor.id])).rows[0];
+    if (!account?.approved) throw new DeliveryError(404, "Livraison introuvable.");
+    if (account.role === "ADMIN" && change.action === "assign") {
+      const target = await client.query("SELECT 1 FROM accounts WHERE id=$1 AND role='COURIER' AND approved AND online FOR NO KEY UPDATE", [change.courierId]);
+      transitionAllowed(target.rowCount, "Coursier indisponible.");
+    }
     const order = (await client.query<StoredOrder>("SELECT * FROM delivery_orders WHERE id=$1 FOR UPDATE", [change.id])).rows[0];
-    if (!account?.approved || !order) throw new DeliveryError(404, "Livraison introuvable.");
+    if (!order) throw new DeliveryError(404, "Livraison introuvable.");
     const admin = account.role === "ADMIN";
     const restaurant = account.role === "RESTAURANT" && account.shop_id === order.shop_id;
     const customer = order.customer_id === account.id;
@@ -152,13 +158,10 @@ export async function orderAction(actor: Account, change: z.infer<typeof changeO
         transitionAllowed(account.role === "COURIER" && account.online && assignable && !order.courier_id);
         await update("courier_id=$2", [account.id]);
         break;
-      case "assign": {
+      case "assign":
         transitionAllowed(admin && assignable);
-        const target = await client.query("SELECT 1 FROM accounts WHERE id=$1 AND role='COURIER' AND approved AND online", [change.courierId]);
-        transitionAllowed(target.rowCount, "Coursier indisponible.");
         await update("courier_id=$2", [change.courierId]);
         break;
-      }
       case "release":
         transitionAllowed(courier && assignable);
         await update("courier_id=NULL");
@@ -167,6 +170,13 @@ export async function orderAction(actor: Account, change: z.infer<typeof changeO
         transitionAllowed(courier && order.status === "READY");
         await update("status='PICKED_UP'");
         break;
+      case "renewCode": {
+        transitionAllowed(admin && order.status === "PICKED_UP");
+        const candidate = randomInt(1000, 9999);
+        const code = candidate >= Number(order.handover_code) ? candidate + 1 : candidate;
+        await update("handover_code=$2,failed_codes=0", [String(code)]);
+        break;
+      }
       case "deliver":
         transitionAllowed(courier && order.status === "PICKED_UP" && order.fee !== null && change.cash === order.basket_millimes + order.fee,
           "Confirmez le montant exact attendu à la remise.");
@@ -197,7 +207,9 @@ export async function orderAction(actor: Account, change: z.infer<typeof changeO
 function present(order: StoredOrder, account: Account) {
   const offer = account.role === "COURIER" && order.courier_id !== account.id;
   return {
-    id: order.id, kind: order.kind, status: order.status, pickup: order.pickup, destination: order.destination,
+    id: order.id, kind: order.kind, status: order.status,
+    pickup: offer ? offerZone(order.pickup, "Zone de retrait") : order.pickup,
+    destination: offer || account.role === "RESTAURANT" ? offerZone(order.destination, "Zone de livraison") : order.destination,
     contents: offer ? null : order.contents, distance: order.distance_m, subtotal: order.basket_millimes,
     fee: order.fee, total: order.fee === null ? null : order.basket_millimes + order.fee,
     courierId: order.courier_id, courierShare: ["COURIER","ADMIN"].includes(account.role) ? order.courier_share : null,
@@ -207,6 +219,10 @@ function present(order: StoredOrder, account: Account) {
     prepMinutes: order.prep_minutes, code: account.id === order.customer_id && order.status === "PICKED_UP" ? order.handover_code : null,
     cashCollected: order.cash_collected, reconciledAt: order.reconciled_at, createdAt: order.created_at, deliveredAt: order.delivered_at,
   };
+}
+
+function offerZone({ lat, lng }: Stop, label: string): Stop {
+  return { lat: Math.round(lat * 100) / 100, lng: Math.round(lng * 100) / 100, label };
 }
 
 export async function workspace(account: Account) {

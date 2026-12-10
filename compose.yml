@@ -1,20 +1,22 @@
 name: kours-tn-delivery
 services:
   db:
-    image: postgis/postgis:16-3.4
+    image: kours-postgis:16-debian13
+    build: ./infra/postgis
     environment:
       POSTGRES_USER: kours_delivery
       POSTGRES_PASSWORD: ${DELIVERY_DB_PASSWORD:?Set DELIVERY_DB_PASSWORD}
       POSTGRES_DB: kours_tn_delivery
     ports: ["127.0.0.1:5549:5432"]
-    volumes: [delivery_pg:/var/lib/postgresql/data]
+    volumes: [delivery_pg_debian13:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U kours_delivery -d kours_tn_delivery"]
       interval: 3s
       timeout: 3s
       retries: 20
   redis:
-    image: redis:7-alpine
+    image: kours-delivery-redis:7.4-alpine3.22
+    build: ./infra/redis
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports: ["127.0.0.1:6382:6379"]
     volumes: [delivery_redis:/data]
@@ -24,11 +26,22 @@ services:
       timeout: 3s
       retries: 10
   routing:
-    image: ghcr.io/project-osrm/osrm-backend:v6.0.0
+    image: kours-osrm:26.11.0-debian13
+    build: ./infra/osrm
     profiles: ["routing"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: ["osrm-routed", "--algorithm", "mld", "--threads", "2", "/data/tunisia.osrm"]
     ports: ["127.0.0.1:5502:5000"]
-    volumes: ["./.osrm:/data:ro"]
+    volumes:
+      - type: bind
+        source: ./.osrm/v26.11.0
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
 volumes:
-  delivery_pg:
+  delivery_pg_debian13:
   delivery_redis:
