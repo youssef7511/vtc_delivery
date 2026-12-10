@@ -1,0 +1,10 @@
+{
+  "name": "@kours-delivery/courier",
+  "private": true,
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/geolocation": "8.2.6",
+    "@capacitor/ios": "8.6.3"
+  }
+}

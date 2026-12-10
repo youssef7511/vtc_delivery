@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+.osrm/
+dist/
+**/build/
+**/.gradle/
+**/local.properties
+*.tsbuildinfo
+native/*/www/
+*.keystore
+*.jks
+*.p12
+*.apk
+*.ipa

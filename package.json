@@ -1,0 +1,42 @@
+{
+  "name": "kours-tn-delivery",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node --env-file=.env node_modules/next/dist/bin/next dev -H 127.0.0.1 -p 3001",
+    "build": "node --env-file=.env node_modules/next/dist/bin/next build",
+    "start": "node --env-file=.env node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3001",
+    "db:migrate": "node --env-file=.env --import tsx scripts/migrate.ts",
+    "db:seed": "node --env-file=.env --import tsx scripts/seed.ts",
+    "worker": "node --env-file=.env --import tsx scripts/worker.ts",
+    "mobile:prepare": "node --env-file=.env scripts/mobile.mjs",
+    "test": "node --import tsx --test lib/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/geolocation": "8.2.6",
+    "@capacitor/ios": "8.6.3",
+    "ioredis": "5.8.2",
+    "lucide-react": "1.83.0",
+    "maplibre-gl": "6.20.0",
+    "next": "16.5.1",
+    "pg": "^8.16.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.6",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vite": "^8.4.0"
+  }
+}
